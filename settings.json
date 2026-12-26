@@ -1,0 +1,20 @@
+{
+  "wikiPath": "/Users/aaronheiner/wiki",
+  "reposPath": "/Users/aaronheiner/LLMWiki/projects",
+  "repos": [
+    {
+      "name": "recipes",
+      "path": "/Users/aaronheiner/LLMWiki/projects/recipes",
+      "url": "https://github.com/aheiner2001/recipes.git",
+      "added": "2026-12-26",
+      "lastIngest": "bbd978a"
+    },
+    {
+      "name": "Play-print",
+      "path": "/Users/aaronheiner/LLMWiki/projects/Play-print",
+      "url": "https://github.com/JacobHeiner/PlayPrint.git",
+      "added": "2026-12-26",
+      "lastIngest": "4751030"
+    }
+  ]
+}

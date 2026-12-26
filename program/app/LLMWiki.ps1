@@ -16,7 +16,7 @@ try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:Version = (Get-Content (Join-Path $script:AppDir 'version.txt') -ErrorAction SilentlyContinue | Select-Object -First 1)
 if (-not $script:Version) { $script:Version = '0.0.0' }
-if (-not $DataRoot) { $DataRoot = Join-Path $env:USERPROFILE 'LLMWiki' }
+if (-not $DataRoot) { $baseHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }; $DataRoot = Join-Path $baseHome 'LLMWiki' }
 $script:Root = $DataRoot
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:Interactive = -not $SelfTest
@@ -26,11 +26,11 @@ function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -Foregro
 function Show-Ok([string]$Text)   { Write-Host '  [ OK ] ' -ForegroundColor Green  -NoNewline; Write-Host $Text }
 function Show-Warn([string]$Text) { Write-Host '  [ !! ] ' -ForegroundColor Yellow -NoNewline; Write-Host $Text }
 function Show-Bad([string]$Text)  { Write-Host '  [ XX ] ' -ForegroundColor Red    -NoNewline; Write-Host $Text }
-function Show-MenuItem([string]$Key, [string]$Label, [string]$Desc = '', [string]$Status = '', [string]$StatusColor = 'Green') {
+function Show-MenuItem([string]$Key, [string]$Label, [string]$Desc = '', [string]$Status = '', [string]$StatusColor = 'Green', [string]$KeyColor = 'Cyan', [string]$LabelColor = 'White') {
     Write-Host '    ' -NoNewline
-    Write-Host ($Key.PadRight(3)) -ForegroundColor Cyan -NoNewline
+    Write-Host ($Key.PadRight(3)) -ForegroundColor $KeyColor -NoNewline
     Write-Host ' ' -NoNewline
-    Write-Host ($Label.PadRight(28)) -ForegroundColor White -NoNewline
+    Write-Host ($Label.PadRight(28)) -ForegroundColor $LabelColor -NoNewline
     if ($Status) { Write-Host $Status -ForegroundColor $StatusColor -NoNewline; if ($Desc) { Write-Host ' ' -NoNewline } }
     if ($Desc) { Write-Host $Desc -ForegroundColor DarkGray }
     else { Write-Host '' }
@@ -292,7 +292,7 @@ function Find-ClaudeDesktop { return Find-StartApp '^Claude$' }
 function Find-Agy {
     $c = Find-Command 'agy'
     if ($c) { return $c }
-    $p = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+    $p = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe' } else { '' }
     if (Test-Path $p) { return $p }
     return $null
 }
@@ -306,14 +306,75 @@ function Find-Python {
 function Find-VSCode {
     $c = Find-Command 'code'
     if ($c) { return $c }
-    foreach ($p in @(
-        (Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\bin\code.cmd'),
-        (Join-Path $env:ProgramFiles 'Microsoft VS Code\bin\code.cmd')
-    )) {
+    $candidates = @()
+    if ($env:LOCALAPPDATA) { $candidates += Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\bin\code.cmd' }
+    if ($env:ProgramFiles) { $candidates += Join-Path $env:ProgramFiles 'Microsoft VS Code\bin\code.cmd' }
+    foreach ($p in $candidates) {
         if ($p -and (Test-Path $p)) { return $p }
     }
     return $null
 }
+function Get-ProjectAppInfo([string]$Path) {
+    if (-not (Test-Path $Path)) { return $null }
+    $pkgPath = Join-Path $Path 'package.json'
+    if (Test-Path $pkgPath) {
+        try {
+            $pkg = Get-Content -LiteralPath $pkgPath -Raw | ConvertFrom-Json
+            $scripts = $pkg.scripts
+            $isVite = (Test-Path (Join-Path $Path 'vite.config.ts')) -or (Test-Path (Join-Path $Path 'vite.config.js'))
+            $cmd = $null; $url = 'http://localhost:3000'; $type = 'Node.js App'
+            if ($scripts -and $scripts.dev) {
+                $cmd = 'npm run dev'
+                if ($isVite -or ($scripts.dev -match 'vite')) { $url = 'http://localhost:5173'; $type = 'Vite / React App' }
+                elseif ($scripts.dev -match 'next') { $type = 'Next.js App' }
+            } elseif ($scripts -and $scripts.start) {
+                $cmd = 'npm start'
+            } elseif ($scripts -and $scripts.preview) {
+                $cmd = 'npm run preview'; $url = 'http://localhost:4173'
+            }
+            if ($cmd) {
+                if (-not (Test-Path (Join-Path $Path 'node_modules'))) { $cmd = "npm install && $cmd" }
+                return [pscustomobject]@{ Type = $type; Command = $cmd; Url = $url }
+            }
+        } catch {}
+    }
+    $managePy = Join-Path $Path 'manage.py'
+    if (Test-Path $managePy) {
+        return [pscustomobject]@{ Type = 'Django App'; Command = 'python3 manage.py runserver'; Url = 'http://127.0.0.1:8000' }
+    }
+    $streamlitPy = Join-Path $Path 'streamlit_app.py'
+    if (Test-Path $streamlitPy) {
+        return [pscustomobject]@{ Type = 'Streamlit App'; Command = 'streamlit run streamlit_app.py'; Url = 'http://localhost:8501' }
+    }
+    $appPy = Join-Path $Path 'app.py'
+    if (Test-Path $appPy) {
+        return [pscustomobject]@{ Type = 'Python App'; Command = 'python3 app.py'; Url = 'http://127.0.0.1:5000' }
+    }
+    $indexHtml = Join-Path $Path 'index.html'
+    if (Test-Path $indexHtml) {
+        return [pscustomobject]@{ Type = 'Static Web App'; Command = 'python3 -m http.server 8080'; Url = 'http://localhost:8080' }
+    }
+    return $null
+}
+
+function Start-ProjectApp([string]$Path, $AppInfo) {
+    if (-not $AppInfo) { return New-Result $false 'No runnable app detected in this project.' }
+    if ($IsMacOS) {
+        $escapedPath = $Path -replace "'", "'\''"
+        $fullCmd = "cd '$escapedPath' && $($AppInfo.Command)"
+        $osaCmd = $fullCmd -replace '\\', '\\\\' -replace '"', '\"'
+        & osascript -e "tell application `"Terminal`" to do script `"$osaCmd`"" | Out-Null
+        Start-Sleep -Seconds 2
+        & open -a "Google Chrome" $AppInfo.Url 2>$null
+        if ($LASTEXITCODE -ne 0) { & open $AppInfo.Url }
+    } else {
+        Start-Process cmd.exe -ArgumentList "/k cd /d `"$Path`" && $($AppInfo.Command)"
+        Start-Sleep -Seconds 2
+        try { Start-Process 'chrome.exe' $AppInfo.Url } catch { Start-Process $AppInfo.Url }
+    }
+    return New-Result $true "Started $($AppInfo.Type) and opened $($AppInfo.Url) in Chrome."
+}
+
 function Open-InVSCode([string]$Folder) {
     $code = Find-VSCode
     if (-not $code) { return New-Result $false 'VS Code is not installed yet. Install it from code.visualstudio.com if you want to review files visually.' }
@@ -323,7 +384,7 @@ function Open-InVSCode([string]$Folder) {
 
 # ---------------------------------------------------------------- install / shortcut
 function Get-InstallDir { return Join-Path $script:Root 'program' }
-function Get-ShortcutPath { return Join-Path ([Environment]::GetFolderPath('Desktop')) 'LLM Wiki.lnk' }
+function Get-ShortcutPath { if ($IsMacOS) { return Join-Path $env:HOME 'Desktop/LLM Wiki.command' } return Join-Path ([Environment]::GetFolderPath('Desktop')) 'LLM Wiki.lnk' }
 function Test-Installed {
     $v = Join-Path (Get-InstallDir) 'app\version.txt'
     if (-not (Test-Path $v)) { return $false }
@@ -331,7 +392,7 @@ function Test-Installed {
     return (Test-Path (Get-ShortcutPath))
 }
 function Get-DownloadsDir {
-    $d = Join-Path $env:USERPROFILE 'Downloads'
+    $d = Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }) 'Downloads'
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
     return $d
 }
@@ -429,7 +490,7 @@ function Show-ExportScreen {
     if ($lastZip -and (Test-Path -LiteralPath $lastZip)) {
         Say ''
         if (Read-YesNo 'Open Downloads folder and highlight the zip?') {
-            Start-Process explorer.exe "/select,`"$lastZip`""
+            if ($IsMacOS) { Start-Process 'open' "-R `"$lastZip`"" } else { Start-Process explorer.exe "/select,`"$lastZip`"" }
         }
     }
     Wait-Enter
@@ -447,6 +508,13 @@ function Install-App {
         Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
     }
     $ps1 = Join-Path $dst 'app\LLMWiki.ps1'
+    if ($IsMacOS) {
+        $macShortcut = Join-Path $env:HOME 'Desktop/LLM Wiki.command'
+        $cmdContent = "#!/bin/bash`n/opt/homebrew/bin/pwsh -NoProfile -File `"$ps1`"`n"
+        Set-Content -Path $macShortcut -Value $cmdContent -Encoding UTF8
+        & chmod +x $macShortcut
+        return New-Result $true "Installed in $dst and put 'LLM Wiki.command' on your Desktop."
+    }
     # Build the icon fresh: re-saving an existing shortcut can wipe its target.
     if (Test-Path $ShortcutPath) { Remove-Item $ShortcutPath -Force }
     $ws = New-Object -ComObject WScript.Shell
@@ -1373,7 +1441,14 @@ function Start-Agy([string]$Folder, [string]$Extra = '', [string]$InitialPrompt 
     if ($Extra -and (Test-Path $Extra)) { $args2 += @('--add-dir', $Extra) }
     if ($InitialPrompt) { $args2 += @('--prompt-interactive', $InitialPrompt) }
     Push-Location $Folder
-    try { & $agy @args2 } finally { Pop-Location }
+    try {
+        if ($IsMacOS) {
+            $quotedArgs = $args2 | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }
+            Start-Process -FilePath $agy -ArgumentList $quotedArgs -NoNewWindow -Wait
+        } else {
+            & $agy @args2
+        }
+    } finally { Pop-Location }
     return New-Result $true 'Back from Antigravity.'
 }
 function Start-ClaudeCli([string]$Folder, [string]$Extra = '', [string]$InitialPrompt = '') {
@@ -1423,12 +1498,12 @@ function Show-WikiScreen {
         if ($pick -eq '') { return }
         try {
         switch ($pick) {
-            '1' { if (Test-Path $s.wikiPath) { Start-Process explorer.exe $s.wikiPath } else { Show-Bad 'No wiki yet. Open Setup (s).'; Wait-Enter } }
+            '1' { if (Test-Path $s.wikiPath) { if ($IsMacOS) { Start-Process 'open' $s.wikiPath } else { Start-Process explorer.exe $s.wikiPath } } else { Show-Bad 'No wiki yet. Open Setup (s).'; Wait-Enter } }
             '2' { Show-Result (Open-InClaude $s.wikiPath); Wait-Enter }
             '3' { Show-Result (Start-Agy $s.wikiPath $s.reposPath); Wait-Enter }
             '4' { if ($cli) { Show-Result (Start-ClaudeCli $s.wikiPath $s.reposPath); Wait-Enter } }
             '5' { foreach ($r in $s.repos) { Show-Result (Update-WikiFromProject -Name $r.name -Force) }; Wait-Enter }
-            '6' { $p = Join-Path $s.wikiPath 'AGENTS.md'; if (Test-Path $p) { Start-Process notepad.exe $p } }
+            '6' { $p = Join-Path $s.wikiPath 'AGENTS.md'; if (Test-Path $p) { if ($IsMacOS) { Start-Process 'open' $p } else { Start-Process notepad.exe $p } } }
             '7' { Show-Result (Show-ConnectWiki); Wait-Enter }
             '8' { Show-Result (Show-SetupWikiWithAI $s.wikiPath); Wait-Enter }
             '9' { Show-WikiCheck $s.wikiPath; Wait-Enter }
@@ -1438,9 +1513,19 @@ function Show-WikiScreen {
 }
 
 # ---------------------------------------------------------------- screens
+function Get-PinnedLLMWikiRepo {
+    $gitDir = Join-Path $script:Root '.git'
+    if (-not (Test-Path -LiteralPath $gitDir)) {
+        return [pscustomobject]@{ name = 'LLMWiki'; path = $script:Root; url = ''; pinned = $true; linked = $false }
+    }
+    $url = (& git -C $script:Root remote get-url origin 2>$null)
+    return [pscustomobject]@{ name = 'LLMWiki'; path = $script:Root; url = (Remove-UrlSecrets ([string]$url)); pinned = $true; linked = $true }
+}
+
 function Show-Project([string]$Name) {
     while ($true) {
         $repo = Get-Repo $Name
+        if (-not $repo -and $Name -eq 'LLMWiki') { $repo = Get-PinnedLLMWikiRepo }
         if (-not $repo) { return }
         Show-Header "Project: $Name"
         Say '  Checking online...' 'DarkGray'
@@ -1466,18 +1551,25 @@ function Show-Project([string]$Name) {
             $p = $l -split '\|', 3
             Say ('    {0,-16} {1,-16} {2}' -f $p[0], $p[1], $p[2])
         }
+        $appInfo = Get-ProjectAppInfo $repo.path
+        if ($appInfo) {
+            Write-Host "`n  ====================================================================" -ForegroundColor Green
+            Write-Host "  RUN APP  ($($appInfo.Type))" -ForegroundColor Green
+            Write-Host "  ====================================================================" -ForegroundColor Green
+            Show-MenuItem 'r' 'Run app locally' "Runs '$($appInfo.Command)' & opens Chrome" '[ready]' 'Green' 'Green' 'Green'
+        }
         Say "`n  ACTIONS" 'Cyan'
-        Show-MenuItem 'g' 'Get latest (pull)' 'Download new changes from online'
-        Show-MenuItem 'c' 'Send my changes (push)' 'Save and upload your changes online'
-        Show-MenuItem 'd' 'Review my changes' 'See what changed before pushing'
-        Show-MenuItem 't' 'Make a test copy' 'Safe copy to try ideas (keeps main safe)'
-        Show-MenuItem 'm' 'Switch copies' 'Jump between main and your test copies'
-        Show-MenuItem 'v' 'Open in VS Code' $(if ($codeOk) { 'View or edit files visually' } else { 'Optional editor' }) $(if ($codeOk) { '[ready]' } else { '[not set up]' }) $(if ($codeOk) { 'Green' } else { 'Red' })
-        Show-MenuItem 'o' 'Open folder' 'Browse files in Windows Explorer'
-        Show-MenuItem 'a' 'Antigravity here' 'Open AI in this project + wiki'
-        Show-MenuItem 'k' 'Claude Desktop here' 'Open Claude with this folder copied'
-        Show-MenuItem 'u' 'Update wiki' 'Save a fresh snapshot into your wiki'
-        Show-MenuItem 'x' 'Remove from list' 'Takes it off this list (keeps files)'
+        Show-MenuItem 'g' 'Get latest (pull)' 'Download new changes from online' '' 'Green' 'Cyan' 'White'
+        Show-MenuItem 'c' 'Send my changes (push)' 'Save and upload your changes online' '' 'Green' 'Cyan' 'White'
+        Show-MenuItem 'd' 'Review my changes' 'See what changed before pushing' '' 'Green' 'Cyan' 'White'
+        Show-MenuItem 't' 'Make a test copy' 'Safe copy to try ideas (keeps main safe)' '' 'Green' 'Yellow' 'White'
+        Show-MenuItem 'm' 'Switch copies' 'Jump between main and your test copies' '' 'Green' 'Yellow' 'White'
+        Show-MenuItem 'v' 'Open in VS Code' $(if ($codeOk) { 'View or edit files visually' } else { 'Optional editor' }) $(if ($codeOk) { '[ready]' } else { '[not set up]' }) $(if ($codeOk) { 'Green' } else { 'Red' }) 'Magenta' 'White'
+        Show-MenuItem 'o' 'Open folder' $(if ($IsMacOS) { 'Browse files in Finder' } else { 'Browse files in Windows Explorer' }) '' 'Green' 'Magenta' 'White'
+        Show-MenuItem 'a' 'Antigravity here' 'Open AI in this project + wiki' '' 'Green' 'Magenta' 'White'
+        Show-MenuItem 'k' 'Claude Desktop here' 'Open Claude with this folder copied' '' 'Green' 'Magenta' 'White'
+        Show-MenuItem 'u' 'Update wiki' 'Save a fresh snapshot into your wiki' '' 'Green' 'Magenta' 'White'
+        Show-MenuItem 'x' 'Remove from list' 'Takes it off this list (keeps files)' '' 'Green' 'Red' 'DarkGray'
         Say ''
         Write-Host '    Enter / ' -NoNewline -ForegroundColor DarkGray
         Write-Host 'b' -NoNewline -ForegroundColor Cyan
@@ -1488,6 +1580,7 @@ function Show-Project([string]$Name) {
         if ($pick -eq '') { return }
         try {
         switch ($pick) {
+            'r' { if ($appInfo) { Show-Result (Start-ProjectApp -Path $repo.path -AppInfo $appInfo); Wait-Enter } }
             'g' { Say '  Working... (a sign-in window may open)' 'DarkGray'; Show-Result (Invoke-GetLatest $repo); Wait-Enter }
             'c' {
                 $note = ''; $go = $true
@@ -1527,7 +1620,7 @@ function Show-Project([string]$Name) {
                 }
             }
             'v' { Show-Result (Open-InVSCode $repo.path); Wait-Enter }
-            'o' { Start-Process explorer.exe $repo.path }
+            'o' { if ($IsMacOS) { Start-Process 'open' $repo.path } else { Start-Process explorer.exe $repo.path } }
             'a' { Show-Result (Start-Agy $repo.path (Get-Settings).wikiPath); Wait-Enter }
             'k' { Show-Result (Open-InClaude $repo.path); Wait-Enter }
             'u' { Show-Result (Update-WikiFromProject -Name $Name -Force); Wait-Enter }
@@ -1561,6 +1654,59 @@ function Show-AddProject {
     Wait-Enter
 }
 
+function Show-LinkFolder {
+    Show-Header 'Link a downloaded folder to GitHub'
+    Say '  Use this if you downloaded a ZIP folder and want to connect it to GitHub.'
+    Say '  Your existing files will NOT be overwritten.' 'DarkGray'
+    $folder = Read-Answer 'Drag & drop the folder here, or paste its path (b = back)'
+    if (-not $folder) { return }
+    $folder = $folder.Trim().Trim('"', "'")
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+        Show-Bad "Folder not found: $folder"
+        Wait-Enter; return
+    }
+    $url = Read-Answer 'GitHub link to connect to (b = back)'
+    if (-not $url) { return }
+    if (-not (Test-RepoUrl $url)) {
+        Show-Bad 'That does not look like a valid GitHub/Git link.'
+        Wait-Enter; return
+    }
+    $name = Get-RepoNameFromUrl $url
+    $alt = Read-Answer "Name for it on your computer (Enter = $name, b = back)"
+    if ($alt) { $name = ($alt -replace '[^A-Za-z0-9._-]', '-') }
+
+    Say '  Connecting folder to GitHub...' 'DarkGray'
+    $gitDir = Join-Path $folder '.git'
+    if (-not (Test-Path -LiteralPath $gitDir)) {
+        & git -C $folder init 2>$null | Out-Null
+    }
+    $existingRemote = (& git -C $folder remote get-url origin 2>$null)
+    if ($existingRemote) {
+        & git -C $folder remote set-url origin $url 2>$null | Out-Null
+    } else {
+        & git -C $folder remote add origin $url 2>$null | Out-Null
+    }
+    & git -C $folder fetch origin 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Show-Bad 'Could not reach GitHub. Check the link and your internet connection.'
+        Wait-Enter; return
+    }
+    $branches = & git -C $folder branch -r 2>$null
+    $branch = if ($branches -match 'origin/main') { 'main' } elseif ($branches -match 'origin/master') { 'master' } else { 'main' }
+    & git -C $folder branch -M $branch 2>$null | Out-Null
+    & git -C $folder reset --mixed "origin/$branch" 2>$null | Out-Null
+    & git -C $folder branch --set-upstream-to="origin/$branch" $branch 2>$null | Out-Null
+
+    $s = Get-Settings
+    $already = @($s.repos | Where-Object { $_.path -eq $folder -or $_.name -eq $name })
+    if ($already.Count -eq 0) {
+        $s.repos = @($s.repos) + @([pscustomobject]@{ name = $name; path = $folder; url = (Remove-UrlSecrets $url) })
+        Save-Settings $s
+    }
+    Show-Ok "Linked '$name' to $url! Any local differences are preserved as changed files."
+    Wait-Enter
+}
+
 function Show-Dashboard {
     $fetch = $true
     while ($true) {
@@ -1591,7 +1737,22 @@ function Show-Dashboard {
         Say ''
 
         Say '  YOUR PROJECTS' 'Cyan'
-        if ($s.repos.Count -eq 0) { Say "    None yet. Press 'p' to add one (paste its link)." 'DarkGray' }
+        $pinned = Get-PinnedLLMWikiRepo
+        if ($pinned.linked) {
+            $pst = Get-ProjectStatus $pinned -Fetch:$fetch
+            $plabel = 'LLMWiki [pinned]'
+            if ($pst.Branch) {
+                $pbTag = if ($pst.Branch -match '^(main|master)$') { $pst.Branch } else { "test: $($pst.Branch)" }
+                $plabel = "LLMWiki [pinned] ($pbTag)"
+            }
+            Write-Host ('  {0,2}   {1,-28} ' -f 0, $plabel) -ForegroundColor Cyan -NoNewline
+            Say (Get-StatusText $pst) (Get-StatusColor $pst)
+            if ($pst.Last) { Say ('        last change ' + $pst.Last) 'DarkGray' }
+        } else {
+            Write-Host ('  {0,2}   {1,-28} ' -f 0, 'LLMWiki [pinned]') -ForegroundColor Cyan -NoNewline
+            Say 'Not linked to GitHub (press 0 to link)' 'Yellow'
+        }
+        if ($s.repos.Count -eq 0 -and -not $pinned) { Say "    None yet. Press 'p' to add one (paste its link)." 'DarkGray' }
         if ($fetch -and $s.repos.Count -gt 0) { Say '    Checking online for new changes...' 'DarkGray' }
         $i = 0
         foreach ($r in $s.repos) {
@@ -1613,6 +1774,7 @@ function Show-Dashboard {
         if ($s.repos.Count -gt 0) { Show-MenuItem '#' 'Open a project' 'See status, review, test copy, push/pull' }
         Show-MenuItem 'g' 'Get latest for all' 'Pull new online changes into every project'
         Show-MenuItem 'p' 'Add a project' 'Download a project from a GitHub link'
+        Show-MenuItem 'l' 'Link a downloaded folder' 'Connect an unzipped folder to a GitHub link'
         Show-MenuItem 'i' 'Add a file to ingest' 'Drag & drop a file (copies safely to raw/)'
         Show-MenuItem 'w' 'Wiki folder & settings' 'Open folder, read rules, switch wiki'
         Show-MenuItem 'r' 'Check online again' 'Refresh ahead/behind status'
@@ -1631,6 +1793,7 @@ function Show-Dashboard {
             if ($pick -eq 's') { Show-Setup }
             elseif ($pick -eq 'e') { Show-ExportScreen }
             elseif ($pick -eq 'p') { Show-AddProject }
+            elseif ($pick -eq 'l') { Show-LinkFolder }
             elseif ($pick -eq 'i') { Show-DropFile $s.wikiPath }
             elseif ($pick -eq 'w') { Show-WikiScreen }
             elseif ($pick -eq 'c') {
@@ -1658,7 +1821,35 @@ function Show-Dashboard {
                 Wait-Enter
             } else {
                 $n = 0
-                if ([int]::TryParse($pick, [ref]$n) -and $n -ge 1 -and $n -le $s.repos.Count) { Show-Project $s.repos[$n - 1].name }
+                if ($pick -eq '0') {
+                    if ($pinned.linked) { Show-Project 'LLMWiki' }
+                    else {
+                        Show-Header 'Link LLMWiki to GitHub'
+                        Say "  Folder: $($script:Root)" 'DarkGray'
+                        $url = Read-Answer 'GitHub link for LLMWiki (b = back)'
+                        if ($url -and (Test-RepoUrl $url)) {
+                            Say '  Connecting LLMWiki to GitHub...' 'DarkGray'
+                            & git -C $script:Root init 2>$null | Out-Null
+                            & git -C $script:Root remote add origin $url 2>$null | Out-Null
+                            & git -C $script:Root fetch origin 2>$null
+                            if ($LASTEXITCODE -eq 0) {
+                                $branches = & git -C $script:Root branch -r 2>$null
+                                $branch = if ($branches -match 'origin/main') { 'main' } elseif ($branches -match 'origin/master') { 'master' } else { 'main' }
+                                & git -C $script:Root branch -M $branch 2>$null | Out-Null
+                                & git -C $script:Root reset --mixed "origin/$branch" 2>$null | Out-Null
+                                & git -C $script:Root branch --set-upstream-to="origin/$branch" $branch 2>$null | Out-Null
+                                Show-Ok "Linked LLMWiki to $url!"
+                            } else {
+                                Show-Bad 'Could not reach GitHub. Check the link and your internet connection.'
+                            }
+                            Wait-Enter
+                        } elseif ($url) {
+                            Show-Bad 'That does not look like a valid GitHub/Git link.'
+                            Wait-Enter
+                        }
+                    }
+                }
+                elseif ([int]::TryParse($pick, [ref]$n) -and $n -ge 1 -and $n -le $s.repos.Count) { Show-Project $s.repos[$n - 1].name }
             }
         } catch { if (Test-Back $_) { Show-Cancelled } else { throw } }
     }
