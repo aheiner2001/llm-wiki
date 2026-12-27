@@ -154,8 +154,9 @@ function Read-AnswerWithRefresh([string]$Question, [int]$Seconds = 30) {
 function Read-YesNo([string]$Question) { return ((Read-Answer "$Question [y/N]") -match '^(y|yes)$') }
 function Wait-Enter {
     if (-not $script:Interactive) { return }
-    $a = (Read-Line "`n  Press Enter to go on (q = close)").Trim()
+    $a = (Read-Line "`n  Press Enter = continue  (m = main menu, q = close)").Trim()
     if ($a -ieq 'q') { throw 'CH:QUIT' }
+    if ($a -ieq 'm') { throw 'CH:BACK' }
 }
 function Test-Back($E) { return ("$($E.Exception.Message)" -eq 'CH:BACK') }
 function Test-Quit($E) { return ("$($E.Exception.Message)" -eq 'CH:QUIT') }
@@ -1522,6 +1523,24 @@ function Get-PinnedLLMWikiRepo {
     return [pscustomobject]@{ name = 'LLMWiki'; path = $script:Root; url = (Remove-UrlSecrets ([string]$url)); pinned = $true; linked = $true }
 }
 
+function Offer-AskAiOnError($Repo, [string]$ErrorMsg) {
+    $prompt = "I tried to sync '$($Repo.name)' at $($Repo.path) with GitHub and got this error: $ErrorMsg Please inspect git status, safely combine my local changes with online changes without losing anything, and push to origin."
+    Say ''
+    Say '  Need help fixing this?' 'Yellow'
+    $agyOk = [bool](Find-Agy)
+    if ($agyOk) { Show-MenuItem 'a' 'Ask Antigravity to fix' 'Opens Antigravity with this exact problem' '' 'Green' 'Green' 'White' }
+    Show-MenuItem 'c' 'Copy prompt for any AI' 'Copies the problem so you can paste into ChatGPT / Claude' '' 'Green' 'Cyan' 'White'
+    $ans = (Read-Answer 'Choice (Enter = skip)').ToLower()
+    if ($ans -eq 'a' -and $agyOk) {
+        Show-Result (Start-Agy $Repo.path (Get-Settings).wikiPath $prompt)
+        Wait-Enter
+    } elseif ($ans -eq 'c') {
+        if ($IsMacOS) { $prompt | & pbcopy } else { Set-Clipboard -Value $prompt }
+        Show-Ok 'Copied problem prompt to clipboard!'
+        Wait-Enter
+    }
+}
+
 function Show-Project([string]$Name) {
     while ($true) {
         $repo = Get-Repo $Name
@@ -1558,9 +1577,34 @@ function Show-Project([string]$Name) {
             Write-Host "  ====================================================================" -ForegroundColor Green
             Show-MenuItem 'r' 'Run app locally' "Runs '$($appInfo.Command)' & opens Chrome" '[ready]' 'Green' 'Green' 'Green'
         }
+        $addCount = 0; $delCount = 0
+        $numstat = & git -C $repo.path diff --numstat 2>$null
+        foreach ($nl in $numstat) {
+            $np = $nl -split "`t"
+            if ($np.Count -ge 2) {
+                $a = 0; $d = 0
+                if ([int]::TryParse($np[0], [ref]$a)) { $addCount += $a }
+                if ([int]::TryParse($np[1], [ref]$d)) { $delCount += $d }
+            }
+        }
+        $needPull = ($st.Behind -gt 0)
+        $needPush = (-not $needPull) -and (($st.Changed.Count -gt 0) -or ($st.Ahead -gt 0))
         Say "`n  ACTIONS" 'Cyan'
-        Show-MenuItem 'g' 'Get latest (pull)' 'Download new changes from online' '' 'Green' 'Cyan' 'White'
-        Show-MenuItem 'c' 'Send my changes (push)' 'Save and upload your changes online' '' 'Green' 'Cyan' 'White'
+        if ($needPull) {
+            Show-MenuItem 'g' 'Get latest (pull)' 'Download new changes from online' '[recommended]' 'Green' 'Green' 'Green'
+        } else {
+            Show-MenuItem 'g' 'Get latest (pull)' 'Download new changes from online' '' 'Green' 'Cyan' 'White'
+        }
+        Write-Host '    ' -NoNewline
+        Write-Host ('c'.PadRight(3)) -ForegroundColor $(if ($needPush) { 'Green' } else { 'Cyan' }) -NoNewline
+        Write-Host ' ' -NoNewline
+        Write-Host ('Send my changes (push)'.PadRight(28)) -ForegroundColor $(if ($needPush) { 'Green' } else { 'White' }) -NoNewline
+        if ($needPush) { Write-Host '[recommended] ' -ForegroundColor Green -NoNewline }
+        if ($addCount -gt 0 -or $delCount -gt 0) {
+            Write-Host "+$addCount " -ForegroundColor Green -NoNewline
+            Write-Host "-$delCount " -ForegroundColor Red -NoNewline
+        }
+        Write-Host 'Save and upload your changes online' -ForegroundColor DarkGray
         Show-MenuItem 'd' 'Review my changes' 'See what changed before pushing' '' 'Green' 'Cyan' 'White'
         Show-MenuItem 't' 'Make a test copy' 'Safe copy to try ideas (keeps main safe)' '' 'Green' 'Yellow' 'White'
         Show-MenuItem 'm' 'Switch copies' 'Jump between main and your test copies' '' 'Green' 'Yellow' 'White'
@@ -1569,6 +1613,7 @@ function Show-Project([string]$Name) {
         Show-MenuItem 'a' 'Antigravity here' 'Open AI in this project + wiki' '' 'Green' 'Magenta' 'White'
         Show-MenuItem 'k' 'Claude Desktop here' 'Open Claude with this folder copied' '' 'Green' 'Magenta' 'White'
         Show-MenuItem 'u' 'Update wiki' 'Save a fresh snapshot into your wiki' '' 'Green' 'Magenta' 'White'
+        Show-MenuItem 'f' 'Refresh status' 'Re-check local changes and online updates' '' 'Green' 'Cyan' 'White'
         Show-MenuItem 'x' 'Remove from list' 'Takes it off this list (keeps files)' '' 'Green' 'Red' 'DarkGray'
         Say ''
         Write-Host '    Enter / ' -NoNewline -ForegroundColor DarkGray
@@ -1581,7 +1626,12 @@ function Show-Project([string]$Name) {
         try {
         switch ($pick) {
             'r' { if ($appInfo) { Show-Result (Start-ProjectApp -Path $repo.path -AppInfo $appInfo); Wait-Enter } }
-            'g' { Say '  Working... (a sign-in window may open)' 'DarkGray'; Show-Result (Invoke-GetLatest $repo); Wait-Enter }
+            'g' {
+                Say '  Working... (a sign-in window may open)' 'DarkGray'
+                $res = Invoke-GetLatest $repo
+                Show-Result $res
+                if (-not $res.Ok) { Offer-AskAiOnError -Repo $repo -ErrorMsg $res.Message } else { Wait-Enter }
+            }
             'c' {
                 $note = ''; $go = $true
                 if ($st.Changed.Count -gt 0) {
@@ -1591,7 +1641,9 @@ function Show-Project([string]$Name) {
                 }
                 if ($go) {
                     Say '  Working... (a sign-in window may open)' 'DarkGray'
-                    Show-Result (Send-Changes -Repo $repo -Note $note); Wait-Enter
+                    $res = Send-Changes -Repo $repo -Note $note
+                    Show-Result $res
+                    if (-not $res.Ok) { Offer-AskAiOnError -Repo $repo -ErrorMsg $res.Message } else { Wait-Enter }
                 }
             }
             'd' { Show-ReviewChanges -Repo $repo -St $st }
@@ -1624,6 +1676,7 @@ function Show-Project([string]$Name) {
             'a' { Show-Result (Start-Agy $repo.path (Get-Settings).wikiPath); Wait-Enter }
             'k' { Show-Result (Open-InClaude $repo.path); Wait-Enter }
             'u' { Show-Result (Update-WikiFromProject -Name $Name -Force); Wait-Enter }
+            'f' { continue }
             'x' { if (Read-YesNo "Remove '$Name' from the list? (files stay on your computer)") { Show-Result (Remove-ProjectFromList $Name); Wait-Enter; return } }
         }
         } catch { if (Test-Back $_) { Show-Cancelled } else { throw } }

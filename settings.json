@@ -4,10 +4,10 @@
   "repos": [
     {
       "name": "recipes",
-      "path": "/Users/aaronheiner/LLMWiki/projects/recipes",
+      "path": "/Users/aaronheiner/recipes",
       "url": "https://github.com/aheiner2001/recipes.git",
       "added": "2026-12-26",
-      "lastIngest": "bbd978a"
+      "lastIngest": "60e5afd"
     },
     {
       "name": "Play-print",
