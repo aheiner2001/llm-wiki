@@ -26,11 +26,15 @@ function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -Foregro
 function Show-Ok([string]$Text)   { Write-Host '  [ OK ] ' -ForegroundColor Green  -NoNewline; Write-Host $Text }
 function Show-Warn([string]$Text) { Write-Host '  [ !! ] ' -ForegroundColor Yellow -NoNewline; Write-Host $Text }
 function Show-Bad([string]$Text)  { Write-Host '  [ XX ] ' -ForegroundColor Red    -NoNewline; Write-Host $Text }
-function Show-MenuItem([string]$Key, [string]$Label, [string]$Desc = '', [string]$Status = '', [string]$StatusColor = 'Green', [string]$KeyColor = 'Cyan', [string]$LabelColor = 'White') {
+function Show-MenuItem([string]$Key, [string]$Label, [string]$Desc = '', [string]$Status = '', [string]$StatusColor = 'Green', [string]$KeyColor = 'Cyan', [string]$LabelColor = 'Default') {
     Write-Host '    ' -NoNewline
     Write-Host ($Key.PadRight(3)) -ForegroundColor $KeyColor -NoNewline
     Write-Host ' ' -NoNewline
-    Write-Host ($Label.PadRight(28)) -ForegroundColor $LabelColor -NoNewline
+    if ($LabelColor -eq 'White' -or $LabelColor -eq 'Default') {
+        Write-Host ($Label.PadRight(28)) -NoNewline
+    } else {
+        Write-Host ($Label.PadRight(28)) -ForegroundColor $LabelColor -NoNewline
+    }
     if ($Status) { Write-Host $Status -ForegroundColor $StatusColor -NoNewline; if ($Desc) { Write-Host ' ' -NoNewline } }
     if ($Desc) { Write-Host $Desc -ForegroundColor DarkGray }
     else { Write-Host '' }
@@ -85,7 +89,7 @@ $script:WikiFlow = @('your projects', 'raw snapshots', 'wiki notes', 'Claude / A
 function Show-Banner([string]$Title) {
     if ($script:Interactive) { Clear-Host }
     Say ''
-    foreach ($l in $script:BannerArt) { Say ('  ' + $l) 'White' }
+    foreach ($l in $script:BannerArt) { Say ('  ' + $l) 'Cyan' }
     Write-Host '  ' -NoNewline
     for ($i = 0; $i -lt $script:WikiFlow.Count; $i++) {
         if ($i -gt 0) { Write-Host ' -> ' -ForegroundColor DarkGray -NoNewline }
@@ -111,6 +115,9 @@ function Read-Line([string]$Prompt) {
     return $v
 }
 function Read-Answer([string]$Question) {
+    if ($script:Interactive -and $null -eq $script:InputQueue) {
+        try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+    }
     $a = (Read-Line $Question).Trim()
     if ($a -ieq 'q') { throw 'CH:QUIT' }
     if ($a -ieq 'b') { throw 'CH:BACK' }
@@ -1678,6 +1685,7 @@ function Show-Project([string]$Name) {
             'u' { Show-Result (Update-WikiFromProject -Name $Name -Force); Wait-Enter }
             'f' { continue }
             'x' { if (Read-YesNo "Remove '$Name' from the list? (files stay on your computer)") { Show-Result (Remove-ProjectFromList $Name); Wait-Enter; return } }
+            default { Show-Warn "Unknown choice '$pick'."; Start-Sleep -Milliseconds 600 }
         }
         } catch { if (Test-Back $_) { Show-Cancelled } else { throw } }
     }
